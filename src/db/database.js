@@ -1,5 +1,5 @@
 const sqlite3 = require('sqlite3').verbose();
-const { Client } = require('pg');
+const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
@@ -10,23 +10,32 @@ const DB_URL = process.env.DATABASE_URL;
 class Database {
     constructor() {
         this.db = null;
-        this.client = null;
+        this.pool = null;
         this.init();
+    }
+
+    async queryWithRetry(sql, params = [], retries = 3) {
+        for (let i = 0; i < retries; i++) {
+            try {
+                return await this.pool.query(sql, params);
+            } catch (err) {
+                if (err.code === 'ECONNRESET' || err.message.includes('Connection terminated') || i === retries - 1) {
+                    throw err;
+                }
+                console.warn(`Database query failed, retrying (${i + 1}/${retries}):`, err.message);
+                await new Promise(resolve => setTimeout(resolve, 1000 * (i + 1))); // Exponential backoff
+            }
+        }
     }
 
     init() {
         if (DB_TYPE === 'postgres') {
-            this.client = new Client({
+            this.pool = new Pool({
                 connectionString: DB_URL,
                 ssl: { rejectUnauthorized: false }
             });
-            this.client.connect((err) => {
-                if (err) {
-                    console.error('Error connecting to PostgreSQL:', err.message);
-                } else {
-                    this.runMigrations();
-                }
-            });
+            // Run migrations after pool is created
+            this.runMigrations();
         } else {
             this.db = new sqlite3.Database(DB_PATH, (err) => {
                 if (err) {
@@ -48,10 +57,8 @@ class Database {
         }
 
         if (DB_TYPE === 'postgres') {
-            this.client.query(sql, (err) => {
-                if (err) {
-                    console.error('Error running PostgreSQL migrations:', err.message);
-                }
+            this.queryWithRetry(sql).catch((err) => {
+                console.error('Error running PostgreSQL migrations:', err.message);
             });
         } else {
             this.db.exec(sql, (err) => {
@@ -68,12 +75,8 @@ class Database {
         const params = [telegramId];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return result.rows[0] || null;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rows[0] || null;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.get('SELECT * FROM users WHERE telegram_id = ?', [telegramId], (err, row) => {
@@ -92,12 +95,8 @@ class Database {
         const params = [telegramId, lat, lon, timezone, madhab, language, ramadanMode];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return { id: result.rows[0].id };
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rows[0];
         } else {
             return new Promise((resolve, reject) => {
                 this.db.run(sql, params, function(err) {
@@ -115,12 +114,8 @@ class Database {
         const params = [lat, lon, timezone, telegramId];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return result.rowCount;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rowCount;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.run(sql, params, function(err) {
@@ -156,12 +151,8 @@ class Database {
         const sql = `UPDATE users SET ${fields.join(', ')} WHERE telegram_id = ${DB_TYPE === 'postgres' ? `$${paramIndex}` : '?'}`;
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, values);
-                return result.rowCount;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, values);
+            return result.rowCount;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.run(sql, values, function(err) {
@@ -180,12 +171,8 @@ class Database {
         const params = [userId, date];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return result.rows[0] || { fajr: false, dhuhr: false, asr: false, maghrib: false, isha: false };
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rows[0] || { fajr: false, dhuhr: false, asr: false, maghrib: false, isha: false };
         } else {
             return new Promise((resolve, reject) => {
                 this.db.get(sql, params, (err, row) => {
@@ -203,12 +190,8 @@ class Database {
         const params = [userId, date];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return result.rowCount;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rowCount;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.run(sql, params, function(err) {
@@ -230,12 +213,8 @@ class Database {
         const params = [dateStr];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return result.rowCount;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rowCount;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.run(sql, params, function(err) {
@@ -256,13 +235,9 @@ class Database {
         const params = [userId, startDate, endDate];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                const stats = this.calculateMonthlyStats(result.rows);
-                return stats;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            const stats = this.calculateMonthlyStats(result.rows);
+            return stats;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.all(sql, params, (err, rows) => {
@@ -316,12 +291,8 @@ class Database {
         const params = [userId, action];
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql, params);
-                return result.rows[0].id;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql, params);
+            return result.rows[0].id;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.run(sql, params, function(err) {
@@ -338,12 +309,8 @@ class Database {
             'SELECT id, telegram_id, lat, lon, timezone, madhab FROM users WHERE lat IS NOT NULL AND lon IS NOT NULL';
 
         if (DB_TYPE === 'postgres') {
-            try {
-                const result = await this.client.query(sql);
-                return result.rows;
-            } catch (err) {
-                throw err;
-            }
+            const result = await this.queryWithRetry(sql);
+            return result.rows;
         } else {
             return new Promise((resolve, reject) => {
                 this.db.all(sql, [], (err, rows) => {
@@ -355,12 +322,12 @@ class Database {
     }
 
     close() {
-        if (DB_TYPE === 'postgres' && this.client) {
-            this.client.end((err) => {
+        if (DB_TYPE === 'postgres' && this.pool) {
+            this.pool.end((err) => {
                 if (err) {
-                    console.error('Error closing PostgreSQL connection:', err.message);
+                    console.error('Error closing PostgreSQL pool:', err.message);
                 } else {
-                    console.log('PostgreSQL connection closed.');
+                    console.log('PostgreSQL pool closed.');
                 }
             });
         } else if (this.db) {

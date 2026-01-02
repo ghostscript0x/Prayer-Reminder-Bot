@@ -574,6 +574,36 @@ app.get('/health', async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
+
+// Function to kill process on a specific port
+function killPort(port) {
+    const { exec } = require('child_process');
+    const command = process.platform === 'win32'
+        ? `for /f "tokens=5" %a in ('netstat -ano ^| findstr :${port}') do taskkill /PID %a /F /T 2>nul`
+        : `lsof -ti:${port} | xargs kill -9`;
+
+    exec(command, (error) => {
+        if (error) {
+            console.log(`No process found on port ${port} or failed to kill:`, error.message);
+        } else {
+            console.log(`Killed process(es) on port ${port}`);
+        }
+    });
+}
+
 app.listen(PORT, () => {
     console.log(`Health check server running on port ${PORT}`);
+}).on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+        console.log(`Port ${PORT} is busy, attempting to free it...`);
+        killPort(PORT);
+        // Retry after a short delay
+        setTimeout(() => {
+            app.listen(PORT, () => {
+                console.log(`Health check server running on port ${PORT}`);
+            });
+        }, 2000);
+    } else {
+        console.error('Failed to start health server:', err);
+    }
 });
